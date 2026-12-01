@@ -1,5 +1,12 @@
 # Changelog
 
+### Unreleased
+- Fixed: pagination page counts are now tracked per endpoint, and surplus out-of-range pages can no longer fail a refresh
+- Pagination now caches the page count per endpoint and prefetches all known pages optimistically in parallel; page 1 stays authoritative, missing pages are fetched if the count grew, and surplus pages (including their errors) are ignored if the count shrank
+- Added consistency checks: incomplete paginated responses, truncated `/groups/members` responses and duplicate records are detected and rejected instead of being applied silently
+- Added snapshot diagnostics: person/group/membership counts, group/person additions and removals, per-group membership changes and mass removals are logged (useful for diagnosing spurious Nextcloud "added to group" e-mails)
+- Added a warning when multiple groups map to the same LDAP DN (ambiguous or duplicate group names)
+
 ### 3.1.6
 - Session credential merge bug fixed
 

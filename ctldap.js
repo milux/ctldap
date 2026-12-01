@@ -50,6 +50,10 @@ export const logDebug = (site, msg) => {
   }
 }
 
+export const logInfo = (site, msg) => {
+  console.log(`${getIsoDate()} [INFO]  ${site.name} - ${msg}`);
+}
+
 export const logWarn = (site, msg) => {
   console.warn(`${getIsoDate()} [WARN]  ${site.name} - ${msg}`);
 }
@@ -62,6 +66,43 @@ export const logError = (site, msg, error) => {
 }
 
 logDebug({ name: 'root logger' }, "Debug mode enabled, expect lots of output!");
+
+/**
+ * Maximum number of IDs listed in a single log message. The remainder is summarized.
+ */
+const LOG_ID_LIMIT = 10;
+
+/**
+ * Upper bound for the number of pages fetched from a single CT API endpoint. Protects against
+ * absurd pagination metadata (e.g. a broken `lastPage` value) causing thousands of requests.
+ */
+const MAX_PAGES = 1000;
+
+/**
+ * Formats a list of IDs for logging, optionally with a human-readable label.
+ * @param {Array<string|number>} ids The IDs to format.
+ * @param {function} [labelFn] Optional function returning a label for an ID.
+ * @return {string} Comma-separated, length-limited list of IDs.
+ */
+function formatIdList(ids, labelFn) {
+  const shown = ids.slice(0, LOG_ID_LIMIT).map((id) => {
+    const label = labelFn ? labelFn(id) : undefined;
+    return label ? `${id} (${label})` : `${id}`;
+  });
+  const remainder = ids.length - shown.length;
+  return shown.join(', ') + (remainder > 0 ? `, … (${remainder} more)` : '');
+}
+
+/**
+ * Returns the elements of set a that are not contained in set b.
+ * @param {Set} a First set.
+ * @param {Set} b Second set.
+ * @return {Array} Difference a \ b.
+ */
+function setDifference(a, b) {
+  return [...a].filter((value) => !b.has(value));
+}
+
 
 let options = {
   log: pino({
@@ -135,48 +176,98 @@ function getCached(site, key, factory) {
 }
 
 /**
- * Fetches all data from a paginated API endpoint.
- * Automatically "heals" the wrong behavior of unpatched pagination when requesting with limit of -1
- * by transparently fetching missing record(s) with another request.
+ * Fetches all records from a paginated API endpoint.
+ * The page count of the last successful refresh is cached per endpoint and used to fetch all
+ * pages optimistically in parallel. Page 1 is authoritative for the actual page count; missing
+ * pages are fetched afterwards, and surplus optimistically fetched pages are ignored.
  * @param {object} site The site for which this information is requested.
  * @param {string} apiPath The API endpoint to query for all paginated data.
  * @param {object} [searchParams] Additional search params (query parameters)
  */
 async function fetchAllPaginated(site, apiPath, searchParams= {}) {
+  // Pagination information is cached per endpoint and query, because the number of pages differs
+  // between endpoints (and even more so when their page sizes differ).
+  const pCache = site.CACHE.pagination;
+  const cacheKey = `${apiPath}?${JSON.stringify(searchParams)}`;
+
   // Closure for fetching a single page
   const fetchPage = (page) => {
-    return site.api.get(apiPath, {
+    const promise = site.api.get(apiPath, {
       searchParams: {
         ...searchParams,
         page
       }
-    });
+    }).then(
+      (result) => ({ page, result }),
+      (error) => {
+        logWarn(site, `CT API request for /api/${apiPath} page ${page} failed: ${error}`);
+        throw error;
+      }
+    );
+    // Optimistic parallel fetches can turn out to be beyond the last page (when the number of
+    // pages shrank). Such requests must not cause an unhandled rejection; pages that are actually
+    // needed are awaited below and still surface their error.
+    promise.catch(() => {});
+    return promise;
   };
-  // Get pagination meta cache
-  const pCache = site.CACHE.pagination;
-  // Assume the same number of pages as last time, default to 1
-  const assumedPages = pCache[site.name] || 1;
-  // Fetch assumed number of pages
-  const promises = range(1, assumedPages + 1).map(fetchPage);
-  // Await first result
-  const firstResult = await Promise.any(promises);
-  // Check first result for completeness, and fix up results and pagination cache if necessary
-  const nPages = firstResult['meta']['pagination']['lastPage'];
-  if (nPages !== assumedPages) {
-    logDebug(site, () => `Assumed ${assumedPages} page(s) of data for /api/${apiPath}, but had to load ${nPages}.`);
-    // Update meta cache
-    pCache[site.name] = nPages;
-    // Fetch remaining pages, if any
-    if (nPages > assumedPages) {
-      promises.push(...range(assumedPages + 1, nPages + 1).map(fetchPage));
-    }
-  } else {
-    logDebug(site, () => `Assumed ${assumedPages} page(s) of data for /api/${apiPath}, which was correct.`);
+
+  // The number of pages rarely changes, so optimistically fetch all pages in parallel using the
+  // count cached for this endpoint (default: 1 page). Because pages are appended in ascending
+  // order, the array index (minus one) is the page number.
+  const assumedPages = Math.min(Math.max(1, Number(pCache[cacheKey]) || 1), MAX_PAGES);
+  const prefetched = range(1, assumedPages + 1).map(fetchPage);
+
+  // Page 1 is authoritative for the actual number of pages.
+  const first = await prefetched[0];
+  const pagination = first.result?.['meta']?.['pagination'];
+  if (!pagination || typeof pagination !== 'object') {
+    throw new Error(`Unexpected response from /api/${apiPath}: missing meta.pagination`);
   }
-  // Await all results
-  const results = await Promise.all(promises);
-  // Collect all data via flatMap() and return it
-  return results.flatMap(r => r['data']);
+  const nPages = Math.max(1, Number(pagination['lastPage']) || 1);
+  if (nPages > MAX_PAGES) {
+    throw new Error(`/api/${apiPath} reports ${nPages} pages, which exceeds the sanity limit of `
+        + `${MAX_PAGES}; refusing to request that many pages`);
+  }
+  if (assumedPages !== nPages) {
+    logDebug(site, () => `Page count of /api/${apiPath} changed from ${assumedPages} to ${nPages}.`);
+  }
+  pCache[cacheKey] = nPages;
+
+  // Fetch pages that were not covered by the optimistic prefetch.
+  if (nPages > assumedPages) {
+    prefetched.push(...range(assumedPages + 1, nPages + 1).map(fetchPage));
+  }
+
+  // Await exactly the pages that are needed. Optimistically fetched pages beyond nPages (if the
+  // page count shrank) are ignored, including any errors they may produce.
+  const results = (await Promise.all(prefetched.slice(0, nPages)))
+      .map((entry) => entry.result);
+
+  // Collect all data via flatMap() and remove duplicates (e.g. if a page was returned twice)
+  const records = results.flatMap((r) => Array.isArray(r?.['data']) ? r['data'] : []);
+  const uniqueRecords = new Map();
+  records.forEach((record) => {
+    const key = record?.['id'] ?? JSON.stringify(record);
+    if (!uniqueRecords.has(key)) {
+      uniqueRecords.set(key, record);
+    }
+  });
+  const deduplicated = [...uniqueRecords.values()];
+  if (deduplicated.length !== records.length) {
+    logWarn(site, `/api/${apiPath} returned ${records.length - deduplicated.length} duplicate record(s), `
+        + `using ${deduplicated.length} unique record(s).`);
+  }
+
+  // Refuse to apply an incomplete snapshot: a missing record would look like a deletion to
+  // clients such as Nextcloud and can trigger spurious membership changes (and e-mails).
+  const expectedTotal = Number(pagination['total']);
+  if (Number.isFinite(expectedTotal) && expectedTotal > 0 && deduplicated.length < expectedTotal) {
+    throw new Error(`/api/${apiPath} returned ${deduplicated.length} record(s), `
+        + `but CT reports a total of ${expectedTotal}; refusing incomplete data`);
+  }
+
+  logDebug(site, () => `Fetched ${deduplicated.length} record(s) from /api/${apiPath} in ${nPages} page(s).`);
+  return deduplicated;
 }
 
 /**
@@ -187,7 +278,23 @@ async function fetchMemberships(site) {
   const result = await site.api.get('groups/members', {
     searchParams: {"with_deleted": false}
   });
-  logDebug(site, "fetchMemberships done");
+  if (!Array.isArray(result?.['data'])) {
+    throw new Error("Unexpected response from /api/groups/members: \"data\" is not an array");
+  }
+  const pagination = result?.['meta']?.['pagination'];
+  if (pagination && Number(pagination['lastPage']) > 1) {
+    // Unlike /persons and /groups, this endpoint is expected to return all memberships at once.
+    // If ChurchTools ever paginates it, silently using only the first page would remove users
+    // from (almost) all groups in Nextcloud.
+    throw new Error(`/api/groups/members unexpectedly returned paginated data `
+        + `(lastPage=${pagination['lastPage']}); refusing truncated membership data`);
+  }
+  const expectedTotal = Number(pagination?.['total']);
+  if (Number.isFinite(expectedTotal) && expectedTotal > 0 && result['data'].length < expectedTotal) {
+    throw new Error(`/api/groups/members returned ${result['data'].length} membership(s), `
+        + `but CT reports a total of ${expectedTotal}; refusing incomplete data`);
+  }
+  logDebug(site, () => `fetchMemberships done: ${result['data'].length} membership(s)`);
   return result['data'];
 }
 
@@ -206,6 +313,8 @@ async function fetchPersons(site) {
       p.dn = site.compatTransform(site.fnUserDn(p['cmsUserId']));
     }
   });
+  logDebug(site, () => `fetchPersons done: ${Object.keys(personMap).length} accepted person(s) `
+      + `out of ${data.length}`);
   return personMap;
 }
 
@@ -215,7 +324,6 @@ async function fetchPersons(site) {
  */
 async function fetchGroups(site) {
   const data = await fetchAllPaginated(site, 'groups', { limit: 100 });
-  logDebug(site, "fetchGroups done");
   const groupMap = {};
   const sgmKeys = Object.keys(site.specialGroupMappings);
   data.forEach((g) => {
@@ -228,6 +336,31 @@ async function fetchGroups(site) {
     g.specialClasses = sgmKeys.filter((k) => info[k])
     groupMap[g['id']] = g;
   });
+
+  // Nextcloud identifies LDAP groups by their display name, which is derived from the group
+  // name. If two ChurchTools groups share a name, they end up with the same DN and group ID,
+  // and the memberships of either group can seemingly appear/disappear between syncs.
+  const groupsByDn = new Map();
+  Object.values(groupMap).forEach((g) => {
+    if (!groupsByDn.has(g.dn)) {
+      groupsByDn.set(g.dn, []);
+    }
+    groupsByDn.get(g.dn).push(g);
+  });
+  groupsByDn.forEach((groups, dn) => {
+    if (groups.length > 1) {
+      logWarn(site, `Group DN collision: ${groups.length} groups map to "${dn}" `
+          + `(ids/names: ${groups.map((g) => `${g['id']} "${g['name']}"`).join(', ')}). `
+          + `Nextcloud cannot distinguish these groups, memberships may alternate between them.`);
+    }
+  });
+  Object.values(groupMap).forEach((g) => {
+    if (!g['name'] || !g['name'].trim()) {
+      logWarn(site, `Group with ID ${g['id']} has an empty name; its LDAP DN will be ambiguous.`);
+    }
+  });
+
+  logDebug(site, () => `fetchGroups done: ${Object.keys(groupMap).length} group(s)`);
   return groupMap;
 }
 
@@ -245,11 +378,107 @@ async function fetchGroupTypes(site) {
 }
 
 /**
+ * Logs the differences between two successfully loaded snapshots. This makes it possible to
+ * see whether an unexpected membership change originates from ChurchTools/ctldap or from a
+ * client (e.g. Nextcloud's LDAP group sync) interpreting the data incorrectly.
+ * @param {object} site The site the snapshot belongs to.
+ * @param {object|null} previous The previous snapshot, if any.
+ * @param {object} next The newly loaded snapshot.
+ */
+function logSnapshotDiff(site, previous, next) {
+  const nPersons = Object.keys(next.personMap).length;
+  const nGroups = Object.keys(next.groupMap).length;
+  const nMemberships = next.memberships.length;
+  const nMappedMemberships = Object.values(next.g2p).reduce((n, ids) => n + ids.length, 0);
+  logInfo(site, `Snapshot refreshed: ${nPersons} person(s), ${nGroups} group(s), `
+      + `${nMemberships} raw membership(s), ${nMappedMemberships} usable membership(s)`);
+  if (!previous) {
+    logInfo(site, "No previous snapshot available for comparison (first successful refresh).");
+    return;
+  }
+
+  const groupLabel = (id) => {
+    const name = previous.groupMap[id]?.['name'] ?? next.groupMap[id]?.['name'];
+    return name ? `"${name}"` : undefined;
+  };
+  const personLabel = (id) => {
+    const p = previous.personMap[id] ?? next.personMap[id];
+    return p ? p['cmsUserId'] : undefined;
+  };
+
+  const previousGroups = new Set(Object.keys(previous.groupMap));
+  const nextGroups = new Set(Object.keys(next.groupMap));
+  const removedGroups = setDifference(previousGroups, nextGroups);
+  const addedGroups = setDifference(nextGroups, previousGroups);
+  if (removedGroups.length > 0) {
+    logWarn(site, `Snapshot no longer contains ${removedGroups.length} group(s): `
+        + formatIdList(removedGroups, groupLabel));
+  }
+  if (addedGroups.length > 0) {
+    logInfo(site, `Snapshot contains ${addedGroups.length} new group(s): `
+        + formatIdList(addedGroups, groupLabel));
+  }
+
+  const previousPersons = new Set(Object.keys(previous.personMap));
+  const nextPersons = new Set(Object.keys(next.personMap));
+  const removedPersons = setDifference(previousPersons, nextPersons);
+  const addedPersons = setDifference(nextPersons, previousPersons);
+  if (removedPersons.length > 0) {
+    logWarn(site, `Snapshot no longer contains ${removedPersons.length} person(s): `
+        + formatIdList(removedPersons, personLabel));
+  }
+  if (addedPersons.length > 0) {
+    logDebug(site, `Snapshot contains ${addedPersons.length} new person(s): `
+        + formatIdList(addedPersons, personLabel));
+  }
+
+  // Report changes of individual group memberships. Mass removals are the most interesting
+  // case, because Nextcloud will remove (and later re-add) those users, sending e-mails.
+  const allGroupIds = new Set([...Object.keys(previous.g2p), ...Object.keys(next.g2p)]);
+  let removedMemberships = 0, addedMemberships = 0, changedGroups = 0;
+  const massRemovals = [];
+  allGroupIds.forEach((groupId) => {
+    const before = new Set(previous.g2p[groupId] ?? []);
+    const after = new Set(next.g2p[groupId] ?? []);
+    const removed = setDifference(before, after);
+    const added = setDifference(after, before);
+    if (removed.length === 0 && added.length === 0) {
+      return;
+    }
+    changedGroups++;
+    removedMemberships += removed.length;
+    addedMemberships += added.length;
+    const label = groupLabel(groupId);
+    logDebug(site, () => `Membership change in group ${groupId}${label ? ` ${label}` : ''}: `
+        + `+${added.length} (${formatIdList(added, personLabel)}), `
+        + `-${removed.length} (${formatIdList(removed, personLabel)})`);
+    if (removed.length > 0 && before.size > 0 && nextGroups.has(groupId)) {
+      const ratio = removed.length / before.size;
+      if (removed.length >= 3 && ratio >= 0.5) {
+        massRemovals.push(`${groupId}${label ? ` ${label}` : ''}: -${removed.length}/${before.size}`);
+      }
+    }
+  });
+  if (changedGroups > 0) {
+    logInfo(site, `Membership changes in ${changedGroups} group(s): `
+        + `${addedMemberships} added, ${removedMemberships} removed.`);
+  }
+  if (massRemovals.length > 0) {
+    logWarn(site, `Mass membership removal detected in ${massRemovals.length} group(s): `
+        + massRemovals.slice(0, LOG_ID_LIMIT).join('; ')
+        + (massRemovals.length > LOG_ID_LIMIT ? `; … (${massRemovals.length - LOG_ID_LIMIT} more)` : ''));
+  }
+}
+
+/**
  * Collects all required group and user information and computes group-to-users and user-to-groups mappings.
  * @param {object} site The site for which this information is requested.
  */
 async function fetchAll(site) {
   return await getCached(site, RAW_DATA_KEY, async () => {
+    // The previous snapshot is still the current cache entry while the factory runs, so it can
+    // be used for change detection (and to detect data loss on the ChurchTools side).
+    const previous = site.CACHE[RAW_DATA_KEY]?.entry ?? null;
     const [personMap, groupMap, memberships, groupTypes] = await Promise.all([
       fetchPersons(site), fetchGroups(site), fetchMemberships(site), fetchGroupTypes(site)
     ]);
@@ -273,7 +502,9 @@ async function fetchAll(site) {
         }
       }
     });
-    return { groupTypes, g2p, p2g, personMap, groupMap };
+    const snapshot = { groupTypes, g2p, p2g, personMap, groupMap };
+    logSnapshotDiff(site, previous, { ...snapshot, memberships });
+    return snapshot;
   });
 }
 
