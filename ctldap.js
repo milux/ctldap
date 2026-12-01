@@ -26,42 +26,70 @@ const range = (start, end) => Array.from({ length: end - start }, (_, i) => star
 
 const config = new CtldapConfig();
 
-function getIsoDate() {
-  return new Date().toISOString();
+// Single pino logger for ctldap and ldapjs. The level is controlled by the existing
+// `debug`/`trace` configuration; child loggers add the site name as a structured field.
+const logger = pino({
+  level: config.trace ? "trace" : (config.debug ? "debug" : "info"),
+  transport: {
+    target: 'pino-pretty',
+    options: {
+      colorize: true,
+      // Render the site as a prefix and hide the raw field. A string format is required here
+      // because the transport runs in a worker thread and cannot receive functions.
+      messageFormat: "{if site}{site} - {end}{msg}",
+      ignore: "site"
+    }
+  }
+});
+
+const siteLoggers = new Map();
+
+/**
+ * Returns a pino child logger bound to the given site.
+ * @param {object|string} site The site (or its name) to bind.
+ * @return {object} The site-bound pino logger.
+ */
+function getSiteLogger(site) {
+  const name = typeof site === "string" ? site : (site?.name ?? "unknown");
+  let siteLogger = siteLoggers.get(name);
+  if (!siteLogger) {
+    siteLogger = logger.child({ site: name });
+    siteLoggers.set(name, siteLogger);
+  }
+  return siteLogger;
 }
 
-export const logTrace = (site, msg)  => {
-  if (config.trace) {
-    // For lazy evaluation
-    if (typeof msg === "function") {
-      msg = msg()
-    }
-    console.log(`${getIsoDate()} [TRACE] ${site.name} - ${msg}`);
+export const logTrace = (site, msg) => {
+  const siteLogger = getSiteLogger(site);
+  // For lazy evaluation
+  if (siteLogger.isLevelEnabled("trace")) {
+    siteLogger.trace(typeof msg === "function" ? msg() : msg);
   }
 }
 
 export const logDebug = (site, msg) => {
-  if (config.debug) {
-    // For lazy evaluation
-    if (typeof msg === "function") {
-      msg = msg()
-    }
-    console.log(`${getIsoDate()} [DEBUG] ${site.name} - ${msg}`);
+  const siteLogger = getSiteLogger(site);
+  // For lazy evaluation
+  if (siteLogger.isLevelEnabled("debug")) {
+    siteLogger.debug(typeof msg === "function" ? msg() : msg);
   }
 }
 
 export const logInfo = (site, msg) => {
-  console.log(`${getIsoDate()} [INFO]  ${site.name} - ${msg}`);
+  getSiteLogger(site).info(typeof msg === "function" ? msg() : msg);
 }
 
 export const logWarn = (site, msg) => {
-  console.warn(`${getIsoDate()} [WARN]  ${site.name} - ${msg}`);
+  getSiteLogger(site).warn(typeof msg === "function" ? msg() : msg);
 }
 
 export const logError = (site, msg, error) => {
-  console.error(`${getIsoDate()} [ERROR] ${site.name} - ${msg}`);
+  const siteLogger = getSiteLogger(site);
+  const message = typeof msg === "function" ? msg() : msg;
   if (error !== undefined) {
-    console.error(error.stack);
+    siteLogger.error({ err: error }, message);
+  } else {
+    siteLogger.error(message);
   }
 }
 
@@ -103,18 +131,7 @@ function setDifference(a, b) {
   return [...a].filter((value) => !b.has(value));
 }
 
-
-let options = {
-  log: pino({
-    level: config.trace ? "trace" : (config.debug ? "debug" : "info"),
-    transport: {
-      target: 'pino-pretty',
-      options: {
-        colorize: true
-      }
-    }
-  })
-};
+let options = { log: logger };
 if (config.ldapCertFilename && config.ldapKeyFilename) {
   const ldapCert = fs.readFileSync(new URL(`./${config.ldapCertFilename}`, import.meta.url), { encoding: "utf8" }),
       ldapKey = fs.readFileSync(new URL(`./${config.ldapKeyFilename}`, import.meta.url), { encoding: "utf8" });
@@ -708,7 +725,7 @@ async function authenticate(req, _res, next) {
         return next(new InvalidCredentialsError());
       }
     } else {
-      logDebug("ldapPassword is undefined, trying ChurchTools authentication...")
+      logDebug(site, "ldapPassword is undefined, trying ChurchTools authentication...")
     }
   } else {
     logDebug(site, () => `Bind user with DN "${req.dn}"`);

@@ -6,6 +6,7 @@
 - Added consistency checks: incomplete paginated responses, truncated `/groups/members` responses and duplicate records are detected and rejected instead of being applied silently
 - Added snapshot diagnostics: person/group/membership counts, group/person additions and removals, per-group membership changes and mass removals are logged (useful for diagnosing spurious Nextcloud "added to group" e-mails)
 - Added a warning when multiple groups map to the same LDAP DN (ambiguous or duplicate group names)
+- All logging now uses the configured `pino` logger (pretty console output, levels controlled by `debug`/`trace`), so error stack traces and site names are structured consistently
 
 ### 3.1.6
 - Session credential merge bug fixed
