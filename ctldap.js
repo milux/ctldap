@@ -526,6 +526,27 @@ async function fetchAll(site) {
 }
 
 /**
+ * Serializes a DN exactly like ldapjs serializes the DN of a search result. ldapjs hex-escapes
+ * every non-ASCII byte of a DN ("ü" becomes "\c3\bc"), while `ldap-escape` (used by fnUserDn and
+ * fnGroupDn) only escapes ASCII special characters and leaves non-ASCII characters as raw UTF-8.
+ * Attribute values that contain DNs (memberOf, uniqueMember) must use the same byte string as the
+ * DN of the respective entry, because LDAP clients may compare DNs verbatim (Nextcloud hashes them
+ * with sha256 to resolve DNs to names). Otherwise groups/users with non-ASCII names cannot be
+ * resolved by such clients.
+ * @param {object} site The site the DN belongs to (used for warning logs).
+ * @param {string} dn The DN as built from ChurchTools data.
+ * @returns {string} The normalized, RFC 4514 escaped DN.
+ */
+function toLdapDnString(site, dn) {
+  try {
+    return parseDN(dn).toString();
+  } catch (error) {
+    logWarn(site, `Could not normalize DN "${dn}" for LDAP output: ${error.message}`);
+    return dn;
+  }
+}
+
+/**
  * Retrieves the users for the processed request as a Promise.
  * @param {object} req - Request object
  * @param {object} _res - Response object
@@ -535,6 +556,10 @@ function requestUsers(req, _res, next) {
   const site = req.site;
   req.usersPromise = getCached(site, USERS_KEY, async () => {
     const { p2g, personMap, groupMap } = await fetchAll(site);
+    // memberOf must contain the DNs in the same serialized form as the group entries themselves
+    const groupDns = new Map(
+        Object.entries(groupMap).map(([id, g]) => [id, toLdapDnString(site, g.dn)])
+    );
     let newCache = Object.entries(personMap).map(([id, p]) => {
       const cn = p['cmsUserId'];
       const email = site.compatTransformEmail(p['email']);
@@ -563,7 +588,7 @@ function requestUsers(req, _res, next) {
                 .flatMap((gid) => groupMap[gid].specialClasses)
                 .map((key) => site.specialGroupMappings[key]['personClass'])
           ],
-          memberOf: (p2g[id] || []).map((gid) => groupMap[gid].dn)
+          memberOf: (p2g[id] || []).map((gid) => groupDns.get(String(gid)))
         }
       };
     });
@@ -600,6 +625,10 @@ function requestGroups(req, _res, next) {
   const site = req.site;
   req.groupsPromise = getCached(site, GROUPS_KEY, async () => {
     const { groupTypes, g2p, personMap, groupMap } = await fetchAll(site);
+    // uniqueMember must contain the DNs in the same serialized form as the user entries themselves
+    const personDns = new Map(
+        Object.entries(personMap).map(([id, p]) => [id, toLdapDnString(site, p.dn)])
+    );
     const newCache = Object.entries(groupMap).map(([id, g]) => {
       const cn = g['name'];
       const info = g['information'];
@@ -615,7 +644,7 @@ function requestGroups(req, _res, next) {
           id,
           nsUniqueId: `g${id}`,
           objectClass: objectClasses,
-          uniqueMember: (g2p[id] || []).map((pid) => personMap[pid].dn)
+          uniqueMember: (g2p[id] || []).map((pid) => personDns.get(String(pid)))
         }
       };
     });
