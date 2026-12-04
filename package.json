@@ -2,7 +2,7 @@
   "name": "ctldap",
   "license": "GPL-3.0",
   "description": "LDAP Wrapper for ChurchTools",
-  "version": "3.1.6",
+  "version": "3.2.0",
   "private": true,
   "type": "module",
   "dependencies": {
@@ -14,11 +14,11 @@
     "@node-rs/argon2": "^2.2.2",
     "@node-rs/bcrypt": "^1.10.9",
     "got": "^15.1.0",
-    "ldap-escape": "^2.0.6",
+    "ldap-escape": "^2.0.7",
     "ldapjs": "^3.0.7",
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
-    "tough-cookie": "^6.0.2",
+    "tough-cookie": "^6.1.0",
     "yaml-env-defaults": "^2.0.5"
   },
   "scripts": {

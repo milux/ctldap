@@ -1,5 +1,5 @@
 /**
- * ctldap - ChurchTools LDAP-Wrapper 3.0
+ * ctldap - ChurchTools LDAP-Wrapper
  * @copyright 2017-2026 Michael Lux
  * @licence GNU/GPL v3.0
  */

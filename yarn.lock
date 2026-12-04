@@ -506,11 +506,11 @@ __metadata:
     "@node-rs/argon2": "npm:^2.2.2"
     "@node-rs/bcrypt": "npm:^1.10.9"
     got: "npm:^15.1.0"
-    ldap-escape: "npm:^2.0.6"
+    ldap-escape: "npm:^2.0.7"
     ldapjs: "npm:^3.0.7"
     pino: "npm:^10.4.0"
     pino-pretty: "npm:^13.2.0"
-    tough-cookie: "npm:^6.0.2"
+    tough-cookie: "npm:^6.1.0"
     yaml-env-defaults: "npm:^2.0.5"
   languageName: unknown
   linkType: soft
@@ -649,10 +649,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ldap-escape@npm:^2.0.6":
-  version: 2.0.6
-  resolution: "ldap-escape@npm:2.0.6"
-  checksum: 10c0/d97cc106b9b61f31a546aad35abbfd86c69e4e14e2f86b2335674c999a77a40a848d33b11df92f4558b0b944cbe0ac14ed821644f962f8c1104bed8a6a923b95
+"ldap-escape@npm:^2.0.7":
+  version: 2.0.7
+  resolution: "ldap-escape@npm:2.0.7"
+  checksum: 10c0/ba440fb950beb96dd4ff845c8665c186184a40808bbbbb2deb636e04259b83627826310153c9e4b6aa5cd37b684cc8fc1fbd31255cbc28f873252119e32712aa
   languageName: node
   linkType: hard
 
@@ -944,12 +944,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tough-cookie@npm:^6.0.2":
-  version: 6.0.2
-  resolution: "tough-cookie@npm:6.0.2"
+"tough-cookie@npm:^6.1.0":
+  version: 6.1.0
+  resolution: "tough-cookie@npm:6.1.0"
   dependencies:
     tldts: "npm:^7.0.5"
-  checksum: 10c0/5ff521a476a3c540821352125a5d481c8d2fe16035de7e0efda4df120f290c95500a0e9b51ea0aa56343955be482e014c30f5ba73e04b93ba138e4e855cb9e89
+  checksum: 10c0/704607363dcf905301048f3412afe17e05c5e8e1c377e6b22ebc96d3d5a7f1727992677ff1c05fa2d411d580ccf9ddbd2ed62c1cab44ef06fdd4026fedc8b896
   languageName: node
   linkType: hard
 

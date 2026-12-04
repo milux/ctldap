@@ -1,5 +1,5 @@
 /**
- * ctldap - ChurchTools LDAP-Wrapper 3.0
+ * ctldap - ChurchTools LDAP-Wrapper
  * This tool requires a node.js-Server and a recent version of ChurchTools 3
  * @copyright 2017-2026 Michael Lux
  * @copyright 2019-2020 Matthias Huber

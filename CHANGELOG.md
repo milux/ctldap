@@ -1,6 +1,6 @@
 # Changelog
 
-### Unreleased
+### 3.2.0
 - Fixed: `memberOf` and `uniqueMember` now serialize DN values exactly like the DNs of the corresponding LDAP entries (RFC 4514, non-ASCII bytes hex-escaped). Previously, names with non-ASCII characters (e.g. `ü`) produced two different byte strings for the same DN, so clients that resolve DNs verbatim (e.g. Nextcloud hashes them with `sha256`) resolved the group/user in one direction only — causing recurring "added to group" e-mails and hourly membership flapping in Nextcloud for groups with umlaut names
 - Fixed: pagination page counts are now tracked per endpoint, and surplus out-of-range pages can no longer fail a refresh
 - Pagination now caches the page count per endpoint and prefetches all known pages optimistically in parallel; page 1 stays authoritative, missing pages are fetched if the count grew, and surplus pages (including their errors) are ignored if the count shrank
@@ -8,6 +8,7 @@
 - Added snapshot diagnostics: person/group/membership counts, group/person additions and removals, per-group membership changes and mass removals are logged (useful for diagnosing spurious Nextcloud "added to group" e-mails)
 - Added a warning when multiple groups map to the same LDAP DN (ambiguous or duplicate group names)
 - All logging now uses the configured `pino` logger (pretty console output, levels controlled by `debug`/`trace`), so error stack traces and site names are structured consistently
+- Dependency updates (`ldap-escape` 2.0.7, `tough-cookie` 6.1.0)
 
 ### 3.1.6
 - Session credential merge bug fixed
