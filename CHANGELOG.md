@@ -1,5 +1,8 @@
 # Changelog
 
+### 3.2.1
+- Fixed: LDAP search filters with non-ASCII values (e.g. umlaut group names) did not match
+
 ### 3.2.0
 - Fixed: `memberOf` and `uniqueMember` now serialize DN values exactly like the DNs of the corresponding LDAP entries (RFC 4514, non-ASCII bytes hex-escaped). Previously, names with non-ASCII characters (e.g. `ü`) produced two different byte strings for the same DN, so clients that resolve DNs verbatim (e.g. Nextcloud hashes them with `sha256`) resolved the group/user in one direction only — causing recurring "added to group" e-mails and hourly membership flapping in Nextcloud for groups with umlaut names
 - Fixed: pagination page counts are now tracked per endpoint, and surplus out-of-range pages can no longer fail a refresh

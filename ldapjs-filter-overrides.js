@@ -2,7 +2,35 @@ import ldapjs from "ldapjs";
 import getAttributeValue from "@ldapjs/filter/lib/utils/get-attribute-value.js";
 import testValues from "@ldapjs/filter/lib/utils/test-values.js";
 
+/**
+ * ldapjs 3.x converts the BER filter to a string (escaping non-ASCII bytes to `\xx`)
+ * and parses that string again in SearchRequest. This loses the original UTF-8
+ * filter value, so non-ASCII values never match. Keep the parsed FilterString object.
+ */
+function patchSearchRequestFilterParsing() {
+    const parseToPojo = ldapjs.SearchRequest.parseToPojo;
+    ldapjs.SearchRequest.parseToPojo = function (ber) {
+        const parseBer = ldapjs.filters.parseBer;
+        let parsedFilter;
+        ldapjs.filters.parseBer = (filterBer) => {
+            parsedFilter = parseBer(filterBer);
+            return parsedFilter;
+        };
+        try {
+            const pojo = parseToPojo.call(this, ber);
+            if (parsedFilter) {
+                pojo.filter = parsedFilter;
+            }
+            return pojo;
+        } finally {
+            ldapjs.filters.parseBer = parseBer;
+        }
+    };
+}
+
 export const patchLdapjsFilters = () => {
+    patchSearchRequestFilterParsing();
+
     /**
      * Case-insensitive matching in SubstringFilter, overrides "matches" of corresponding prototype.
      * Mainly resembles source code from @ldapjs/filter 2.1.0.
